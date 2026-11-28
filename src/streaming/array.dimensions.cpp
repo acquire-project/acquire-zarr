@@ -574,6 +574,13 @@ ArrayDimensions::needs_xy_transposition() const
            transpose_map_->acq_to_storage[n - 1] == n - 2;
 }
 
+std::vector<size_t>
+ArrayDimensions::storage_to_acquisition_order() const
+{
+    return transpose_map_ ? transpose_map_->storage_to_acq
+                          : std::vector<size_t>{};
+}
+
 uint32_t
 ArrayDimensions::acquisition_frame_rows() const
 {

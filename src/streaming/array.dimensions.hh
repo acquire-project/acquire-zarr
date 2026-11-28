@@ -86,6 +86,14 @@ class ArrayDimensions
     bool needs_xy_transposition() const;
 
     /**
+     * @brief Get the acquisition index of each storage dimension, i.e., the
+     * `target_dim_order` these dimensions were built with.
+     * @return The storage -> acquisition index map, or an empty vector if no
+     *         transposition is needed.
+     */
+    std::vector<size_t> storage_to_acquisition_order() const;
+
+    /**
      * @brief Get the number of rows in frames as they arrive (acquisition
      * order).
      * @return The height of incoming frames (may differ from storage order).

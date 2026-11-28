@@ -402,19 +402,28 @@ zarr::Downsampler::add_frame(std::vector<uint8_t>& frame)
                "x",
                frame_height);
 
-        // if the Z dimension is spatial, and has an odd number of planes,
-        // and this is the last plane, we don't want to queue it up to be
-        // averaged with the first frame of the next timepoint
+        // only average if this level's Z size is smaller than the last
         bool average_this_frame = next_planes < prev_planes;
-        if (prev_planes % 2 != 0 &&
-            level_frame_count_.at(level - 1) % prev_planes == 0) {
-            average_this_frame = false;
+
+        // Z planes of the same position in the inner dimensions arrive
+        // frames_per_z_plane_ frames apart, so pair each frame with the one
+        // that many frames before it, not with the frame just before it
+        const uint64_t frame_index = level_frame_count_.at(level - 1) - 1;
+        const uint64_t inner_offset = frame_index % frames_per_z_plane_;
+
+        // if the Z dimension has an odd number of planes and this is the last
+        // plane, we don't want to queue it up to be averaged with the first
+        // plane of the next timepoint
+        if (average_this_frame && prev_planes % 2 != 0) {
+            const auto plane =
+              (frame_index / frames_per_z_plane_) % prev_planes;
+            if (plane == prev_planes - 1) {
+                average_this_frame = false;
+            }
         }
 
-        // only average if this level's Z size is smaller than the last
-        // and if we are not at the last frame of the previous level
         if (average_this_frame) {
-            auto it = partial_scaled_frames_.find(level);
+            auto it = partial_scaled_frames_.find({ level, inner_offset });
             if (it != partial_scaled_frames_.end()) {
                 // average2_fun_ writes to next_level_frame
                 // swap here so that decimation keeps the earlier frame
@@ -431,7 +440,9 @@ zarr::Downsampler::add_frame(std::vector<uint8_t>& frame)
                                          next_level_frame.end());
                 }
             } else {
-                partial_scaled_frames_.emplace(level, next_level_frame);
+                partial_scaled_frames_.emplace(
+                  std::make_pair(level, inner_offset),
+                  std::move(next_level_frame));
                 break;
             }
         } else {
@@ -587,6 +598,26 @@ zarr::Downsampler::make_writer_configurations_(
         n_levels = std::min(n_levels, static_cast<uint32_t>(config->max_levels));
     }
 
+    // Lower levels receive frames in acquisition order, like level 0, so they
+    // need the same transposition of the non-frame dimensions. Their frames
+    // are already in storage order in Y and X: level 0 transposes the frame
+    // in place before it reaches the downsampler.
+    auto target_order = base_dims->storage_to_acquisition_order();
+    if (!target_order.empty()) {
+        target_order[ndims - 2] = ndims - 2;
+        target_order[ndims - 1] = ndims - 1;
+
+        // count the frames that arrive between consecutive Z (storage
+        // dimension ndims - 3) planes: the dimensions after Z in acquisition
+        // order
+        const auto z_acq_idx = target_order[ndims - 3];
+        for (size_t i = 0; i < ndims - 2; ++i) {
+            if (target_order[i] > z_acq_idx) {
+                frames_per_z_plane_ *= base_dims->at(i).array_size_px;
+            }
+        }
+    }
+
     for (auto level = 1; level <= n_levels; ++level) {
         const auto& prev_config = writer_configurations_.at(level - 1);
         const auto& prev_dims = prev_config->dimensions;
@@ -621,6 +652,16 @@ zarr::Downsampler::make_writer_configurations_(
             down_dims[ndims - 1] = x_dim;
         }
 
+        // down_dims is in storage order; ArrayDimensions takes acquisition
+        // order plus the order to store it in
+        if (!target_order.empty()) {
+            std::vector<ZarrDimension> acq_dims(ndims);
+            for (size_t i = 0; i < ndims; ++i) {
+                acq_dims[target_order[i]] = std::move(down_dims[i]);
+            }
+            down_dims = std::move(acq_dims);
+        }
+
         auto down_config = std::make_shared<ArrayConfig>(
           prev_config->store_root,
           // the new node key has the same parent as the current, but
@@ -630,8 +671,8 @@ zarr::Downsampler::make_writer_configurations_(
                              std::to_string(prev_config->level_of_detail + 1)),
           prev_config->bucket_name,
           prev_config->compression_params,
-          std::make_shared<ArrayDimensions>(std::move(down_dims),
-                                            prev_config->dtype),
+          std::make_shared<ArrayDimensions>(
+            std::move(down_dims), prev_config->dtype, target_order),
           prev_config->dtype,
           prev_config->downsampling_method,
           prev_config->level_of_detail + 1,
