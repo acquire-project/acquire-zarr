@@ -58,7 +58,7 @@ class Downsampler
     // frames waiting for their Z partner, keyed by (level, offset among the
     // frames that arrive between two consecutive Z planes)
     std::map<std::pair<int, uint64_t>, ByteVector> partial_scaled_frames_;
-    std::unordered_map<int, uint32_t> level_frame_count_;
+    std::unordered_map<int, uint64_t> level_frame_count_;
 
     // frames that arrive between two consecutive Z planes: the product of the
     // sizes of the acquisition dimensions inside Z, excluding Y and X
