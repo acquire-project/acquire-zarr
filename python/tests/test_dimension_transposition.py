@@ -8,6 +8,7 @@ from acquire_zarr import (
     ArraySettings,
     Dimension,
     DimensionType,
+    DownsamplingMethod,
     StreamSettings,
     ZarrStream,
 )
@@ -204,3 +205,134 @@ def test_swap_xy(store_path: Path):
 
     expected = np.array([list(range(y_size))] * x_size, dtype=np.uint8)
     np.testing.assert_array_equal(data[0], expected)
+
+
+def _write_multiscale(
+    store_path: Path,
+    volume: np.ndarray,
+    acq_order: list[str],
+    *,
+    z_kind: DimensionType,
+    method: DownsamplingMethod,
+    unbounded_t: bool = False,
+) -> list[np.ndarray]:
+    """Stream `volume` (axes t, c, z, y, x) in `acq_order`, storing it as tczyx."""
+    storage_order = ["t", "c", "z", "y", "x"]
+    sizes = dict(zip(storage_order, volume.shape))
+    kinds = {
+        "t": DimensionType.TIME,
+        "c": DimensionType.CHANNEL,
+        "z": z_kind,
+        "y": DimensionType.SPACE,
+        "x": DimensionType.SPACE,
+    }
+    chunks = {"t": 1, "c": 1, "z": 1, "y": 16, "x": 16}
+    dims = [
+        Dimension(
+            name=name,
+            kind=kinds[name],
+            array_size_px=0 if (name == "t" and unbounded_t) else sizes[name],
+            chunk_size_px=chunks[name],
+            shard_size_chunks=1,
+        )
+        for name in acq_order
+    ]
+    array = ArraySettings(
+        dimensions=dims,
+        data_type=volume.dtype,
+        downsampling_method=method,
+        storage_dimension_order=(
+            None if acq_order == storage_order else storage_order
+        ),
+    )
+    stream = ZarrStream(
+        StreamSettings(store_path=str(store_path), arrays=[array])
+    )
+    perm = [storage_order.index(name) for name in acq_order]
+    acquired = np.transpose(volume, perm)
+    for frame in acquired.reshape(-1, *acquired.shape[-2:]):
+        stream.append(np.ascontiguousarray(frame))
+    stream.close()
+
+    group = zarr.open_group(store_path, mode="r")
+    n_levels = len(group.attrs["ome"]["multiscales"][0]["datasets"])
+    return [np.asarray(group[str(i)]) for i in range(n_levels)]
+
+
+@pytest.mark.parametrize(
+    "acq_order",
+    [["t", "z", "c", "y", "x"], ["t", "z", "c", "x", "y"]],
+    ids=["tzc", "tzc-swap-xy"],
+)
+def test_downsampled_levels_honor_storage_order_xy_only(
+    tmp_path: Path, acq_order: list[str]
+):
+    """Lower levels place planes like level 0 when only Y and X downsample."""
+    n_z, n_c = 4, 2
+    c, z = np.meshgrid(np.arange(n_c), np.arange(n_z), indexing="ij")
+    values = (100 * c + z).astype(np.uint16)  # identifies the source plane
+    volume = np.broadcast_to(
+        values[np.newaxis, :, :, np.newaxis, np.newaxis], (1, n_c, n_z, 64, 48)
+    ).copy()
+
+    levels = _write_multiscale(
+        tmp_path / "out.zarr",
+        volume,
+        acq_order,
+        z_kind=DimensionType.OTHER,
+        method=DownsamplingMethod.DECIMATE,
+    )
+
+    assert len(levels) > 1
+    for i, level in enumerate(levels):
+        step = 2**i
+        assert level.shape[:3] == (1, n_c, n_z), f"level {i}"
+        np.testing.assert_array_equal(
+            level, volume[:, :, :, ::step, ::step], err_msg=f"level {i}"
+        )
+
+
+@pytest.mark.parametrize("unbounded_t", [False, True])
+@pytest.mark.parametrize(
+    "acq_order",
+    [["t", "z", "c", "y", "x"], ["t", "z", "c", "x", "y"]],
+    ids=["tzc", "tzc-swap-xy"],
+)
+def test_downsampled_levels_honor_storage_order_with_z(
+    tmp_path: Path, acq_order: list[str], unbounded_t: bool
+):
+    """Z downsampling pairs planes of the same channel, whatever the order."""
+    # 5 planes, so levels have an odd Z (5 -> 3 -> 2 -> 1)
+    n_t, n_c, n_z = 2, 3, 5
+    rng = np.random.default_rng(0)
+    volume = rng.integers(0, 1000, (n_t, n_c, n_z, 64, 48), dtype=np.uint16)
+
+    expected = _write_multiscale(
+        tmp_path / "expected.zarr",
+        volume,
+        ["t", "c", "z", "y", "x"],
+        z_kind=DimensionType.SPACE,
+        method=DownsamplingMethod.MEAN,
+        unbounded_t=unbounded_t,
+    )
+    levels = _write_multiscale(
+        tmp_path / "out.zarr",
+        volume,
+        acq_order,
+        z_kind=DimensionType.SPACE,
+        method=DownsamplingMethod.MEAN,
+        unbounded_t=unbounded_t,
+    )
+
+    assert [lv.shape[2] for lv in expected] == [5, 3, 2, 1]
+    assert len(levels) == len(expected)
+    for i, (level, want) in enumerate(zip(levels, expected)):
+        np.testing.assert_array_equal(level, want, err_msg=f"level {i}")
+
+    # level 1 is the truncated mean over 2x2 Y/X blocks, then over Z pairs;
+    # the 5th plane has no partner and passes through
+    xy = volume.reshape(n_t, n_c, n_z, 32, 2, 24, 2).astype(np.uint32)
+    xy = xy.sum(axis=(4, 6)) // 4
+    pairs = (xy[:, :, 0:4:2] + xy[:, :, 1:4:2]) // 2
+    level1 = np.concatenate([pairs, xy[:, :, 4:]], axis=2).astype(np.uint16)
+    np.testing.assert_array_equal(levels[1], level1)

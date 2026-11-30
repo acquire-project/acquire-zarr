@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Downsampled levels of a multiscale array now honor `storage_dimension_order`. Levels 1 and up were written in
+  acquisition order, so planes landed in the wrong positions, and Z downsampling averaged frames from different
+  channels when Z was not the innermost acquisition dimension
+
 ## [0.11.0] - [2026-11-19](https://github.com/acquire-project/acquire-zarr/compare/v0.10.0...v0.11.0)
 
 ### Added
