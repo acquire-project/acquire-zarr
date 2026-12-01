@@ -6,7 +6,9 @@
 
 #include "nlohmann/json.hpp"
 
+#include <map>
 #include <unordered_map>
+#include <utility>
 
 namespace zarr {
 class Downsampler
@@ -53,8 +55,14 @@ class Downsampler
     std::unordered_map<int, std::shared_ptr<ArrayConfig>>
       writer_configurations_;
     std::unordered_map<int, ByteVector> downsampled_frames_;
-    std::unordered_map<int, ByteVector> partial_scaled_frames_;
-    std::unordered_map<int, uint32_t> level_frame_count_;
+    // frames waiting for their Z partner, keyed by (level, offset among the
+    // frames that arrive between two consecutive Z planes)
+    std::map<std::pair<int, uint64_t>, ByteVector> partial_scaled_frames_;
+    std::unordered_map<int, uint64_t> level_frame_count_;
+
+    // frames that arrive between two consecutive Z planes: the product of the
+    // sizes of the acquisition dimensions inside Z, excluding Y and X
+    uint64_t frames_per_z_plane_ = 1;
 
     size_t n_levels_() const;
 

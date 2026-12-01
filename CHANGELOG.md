@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recompile C and C++ callers against the updated `ZarrArraySettings` header. On the tested targets,
   `chunk_key_separator` occupies former trailing padding, so the struct size stays the same and older binaries
   may leave this byte uninitialized. Zero-initialize the struct or set the field to `'/'` for the default layout.
+### Fixed
+
+- Downsampled levels of a multiscale array now honor `storage_dimension_order`. Levels 1 and up were written in
+  acquisition order, so planes landed in the wrong positions, and Z downsampling averaged frames from different
+  channels when Z was not the innermost acquisition dimension
 
 ## [0.11.0] - [2026-11-19](https://github.com/acquire-project/acquire-zarr/compare/v0.10.0...v0.11.0)
 
