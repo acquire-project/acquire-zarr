@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Arrays can select `.` as the Zarr v3 chunk key separator with `chunk_key_separator` in C, Python, and config
+  files. The default is `/` (#303).
+
+### Changed
+
+- Recompile C and C++ callers against the updated `ZarrArraySettings` header. On the tested targets,
+  `chunk_key_separator` occupies former trailing padding, so the struct size stays the same and older binaries
+  may leave this byte uninitialized. Zero-initialize the struct or set the field to `'/'` for the default layout.
 ### Fixed
 
 - Downsampled levels of a multiscale array now honor `storage_dimension_order`. Levels 1 and up were written in
